@@ -9,7 +9,7 @@
 //     digital: false,                       // true: editable "digital book" page
 //     onProgress({ page, pages, pct }) {},  // page i of n (1-based), pct 0..1 overall
 //     docOptions,                           // passed to pdfjs.getDocument, as in importPdf
-//     signal,                               // AbortSignal: abort ends the worker, rejects with AbortError
+//     signal,                               // AbortSignal: stops at the next safe point, rejects with AbortError
 //   });
 //
 // needsOcr(sheet) / pageNeedsOcr(page): a page with (almost) no text runs
@@ -615,6 +615,7 @@ async function ocrPage(page, sp, worker, o, report) {
   await page.render({ canvasContext: g1, viewport: vp }).promise;
   report(0.08);
   await tick();
+  o.check();
   // 2. clean: deskew first, so everything after works on level lines
   let data = g1.getImageData(0, 0, W, H).data;
   const angle = estimateSkew(data, W, H);
@@ -658,9 +659,11 @@ async function ocrPage(page, sp, worker, o, report) {
   g1.putImageData(ocrIn, 0, 0);
   const blob = await new Promise((r) => c1.toBlob(r, 'image/png'));
   g1.putImageData(img, 0, 0);
+  o.check();
   o.onRecognize = (p) => report(0.2 + 0.65 * p);
   const { data: res } = await worker.recognize(blob, {}, { blocks: true });
   o.onRecognize = null;
+  o.check();
   report(0.86);
   let lines = wordsOf(res.blocks, scale);
   // 4. runs and fields
@@ -822,16 +825,18 @@ export async function ocrSheet(pdfjs, data, sheet, opts = {}) {
   const n = todo.length;
   const report = (i) => (p) => o.onProgress && o.onProgress({ page: i + 1, pages: n, pct: Math.min(1, (i + p) / n) });
   report(0)(0);
+  // Cancelling is checked at safe points (between pages, around the render
+  // and around recognize), never by terminating the worker mid-recognize:
+  // tesseract's job queue would then post to a dead worker and throw (#30).
+  // So a cancel lands within one recognize step; the UI has already moved on.
   const stopped = () => { if (o.signal && o.signal.aborted) throw new DOMException('OCR dibatalkan', 'AbortError'); };
+  o.check = stopped;
   stopped();
   const T = await tesseract();
   stopped();
   const worker = await T.createWorker(o.langs, 1, {
     logger: (m) => { if (m.status === 'recognizing text' && o.onRecognize) o.onRecognize(m.progress || 0); },
   });
-  // Abort ends the worker at once: a page being recognised stops mid-way.
-  const onAbort = () => { worker.terminate().catch(() => {}); };
-  if (o.signal) o.signal.addEventListener('abort', onAbort, { once: true });
   const bytes = data instanceof Uint8Array ? data : new Uint8Array(data);
   const doc = await pdfjs.getDocument({ data: new Uint8Array(bytes), isOffscreenCanvasSupported: false, verbosity: 0, ...(o.docOptions || {}) }).promise;
   try {
@@ -851,7 +856,6 @@ export async function ocrSheet(pdfjs, data, sheet, opts = {}) {
     stopped(); // an aborted run reports AbortError, not the worker's error
     throw e;
   } finally {
-    if (o.signal) o.signal.removeEventListener('abort', onAbort);
     await worker.terminate().catch(() => {});
     await doc.destroy();
   }
