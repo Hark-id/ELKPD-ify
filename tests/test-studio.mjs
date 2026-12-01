@@ -29,6 +29,15 @@ try {
   await b.goto(`http://127.0.0.1:${PORT}/src/studio/`);
   check('start screen shows the drop zone', await b.eval(`!document.getElementById('start').hidden`));
 
+  // ---- Batal on the busy screen: back to start, and the late result never opens (#29)
+  await b.eval(`document.getElementById('sampleBtn').click()`);
+  await b.waitFor(`!document.getElementById('busy').hidden`);
+  check('the busy screen offers Batal', await b.eval(`!!document.getElementById('busyCancel').offsetWidth`));
+  await b.eval(`document.getElementById('busyCancel').click()`);
+  check('Batal goes back to the start screen', await b.eval(`!document.getElementById('start').hidden && document.getElementById('busy').hidden`));
+  await new Promise((r) => setTimeout(r, 6000));
+  check('a cancelled import never opens the editor', await b.eval(`document.getElementById('editor').hidden && !document.getElementById('start').hidden`));
+
   // ---- import the sample
   await b.eval(`document.getElementById('sampleBtn').click()`);
   await b.waitFor(`!document.getElementById('editor').hidden && document.querySelector('.esh-sheet')?.dataset.ready`, 60000);

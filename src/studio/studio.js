@@ -277,7 +277,25 @@ async function openFile(file) {
   await importBytes(new Uint8Array(await file.arrayBuffer()), file.name);
 }
 
+// One import at a time; Batal bumps the run so a late result is dropped,
+// and aborts OCR so the device stops working on it (#29).
+let importRun = 0;
+let importAbort = null;
+function cancelImport() {
+  importRun++;
+  if (importAbort) importAbort.abort();
+  importAbort = null;
+  $('scanChoice').hidden = true;
+  $('busy').querySelector('.busy-card').hidden = false;
+  show('start');
+  renderHome();
+}
+
 async function importBytes(bytes, name) {
+  const run = ++importRun;
+  const ac = new AbortController();
+  importAbort = ac;
+  const live = () => run === importRun;
   show('busy');
   $('busyTitle').textContent = 'Membaca ' + name;
   $('busyNote').textContent = '';
@@ -288,6 +306,7 @@ async function importBytes(bytes, name) {
       name,
       docOptions: { standardFontDataUrl: `${PDFJS}/standard_fonts/`, cMapUrl: `${PDFJS}/cmaps/`, cMapPacked: true },
       onProgress(done, total) {
+        if (!live()) return;
         setBar(0.04 + (0.96 * done) / total);
         $('busyNote').textContent = `Halaman ${done} dari ${total}`;
       },
@@ -297,8 +316,10 @@ async function importBytes(bytes, name) {
     // editable text on clean paper ("digital book").
     const ocr = await import('../sheet/ocr.js');
     let ocrFailed = false;
+    if (!live()) return;
     if (ocr.needsOcr(s)) {
-      const pick = QS.get('ocr') || await askScanMode();
+      const pick = QS.get('ocr') || await askScanMode(ac.signal);
+      if (!live()) return;
       const digital = pick === 'digital';
       $('busyTitle').textContent = 'Membaca teks pindaian';
       $('busyNote').textContent = 'Memuat pengenal teks…';
@@ -306,19 +327,24 @@ async function importBytes(bytes, name) {
       try {
         await ocr.ocrSheet(lib, bytes, s, {
           digital,
+          signal: ac.signal,
           docOptions: { standardFontDataUrl: `${PDFJS}/standard_fonts/`, cMapUrl: `${PDFJS}/cmaps/`, cMapPacked: true },
           onProgress({ page, pages, pct }) {
+            if (!live()) return;
             setBar(pct);
             $('busyNote').textContent = `Halaman ${page} dari ${pages}`;
           },
         });
-      } catch (e) { console.warn('OCR failed', e); ocrFailed = true; }
+      } catch (e) { if (!live()) return; console.warn('OCR failed', e); ocrFailed = true; }
     }
+    if (!live()) return;
+    importAbort = null;
     const n = s.pages.reduce((k, p) => k + p.fields.length, 0);
     openSheet(s, null);
     if (ocrFailed) snack('Teks pindaian tidak terbaca (perlu internet). Tambahkan isian dengan tombol Isian.');
     else snack(n ? `${n} isian ditemukan` : 'Belum ada isian. Tambahkan dengan tombol Isian.');
   } catch (e) {
+    if (!live()) return;
     console.error(e);
     show('start');
     snack(/password/i.test(String(e && e.name) + e) ? 'PDF ini dikunci kata sandi.' : 'PDF tidak bisa dibaca: ' + (e && e.message || e));
@@ -327,8 +353,9 @@ async function importBytes(bytes, name) {
 
 // The busy screen asks once, before OCR starts: the spinner steps aside
 // for two choices, the first one (keep the scan) is the safe default.
-function askScanMode() {
+function askScanMode(signal) {
   return new Promise((resolve) => {
+    if (signal) signal.addEventListener('abort', () => resolve(null), { once: true });
     const card = $('busy').querySelector('.busy-card');
     const box = $('scanChoice');
     card.hidden = true;
@@ -1055,6 +1082,7 @@ function init() {
   });
 
   $('homeBtn').addEventListener('click', goHome);
+  $('busyCancel').addEventListener('click', cancelImport);
   $('brand').addEventListener('click', (e) => { if (!$('start').hidden) return; e.preventDefault(); goHome(); });
   $('title').addEventListener('change', (e) => commit(() => { sheet.title = e.target.value.trim() || sheet.title; }));
   $('title').addEventListener('keydown', (e) => { if (e.key === 'Enter') e.target.blur(); });

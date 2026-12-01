@@ -9,6 +9,7 @@
 //     digital: false,                       // true: editable "digital book" page
 //     onProgress({ page, pages, pct }) {},  // page i of n (1-based), pct 0..1 overall
 //     docOptions,                           // passed to pdfjs.getDocument, as in importPdf
+//     signal,                               // AbortSignal: abort ends the worker, rejects with AbortError
 //   });
 //
 // needsOcr(sheet) / pageNeedsOcr(page): a page with (almost) no text runs
@@ -821,24 +822,36 @@ export async function ocrSheet(pdfjs, data, sheet, opts = {}) {
   const n = todo.length;
   const report = (i) => (p) => o.onProgress && o.onProgress({ page: i + 1, pages: n, pct: Math.min(1, (i + p) / n) });
   report(0)(0);
+  const stopped = () => { if (o.signal && o.signal.aborted) throw new DOMException('OCR dibatalkan', 'AbortError'); };
+  stopped();
   const T = await tesseract();
+  stopped();
   const worker = await T.createWorker(o.langs, 1, {
     logger: (m) => { if (m.status === 'recognizing text' && o.onRecognize) o.onRecognize(m.progress || 0); },
   });
+  // Abort ends the worker at once: a page being recognised stops mid-way.
+  const onAbort = () => { worker.terminate().catch(() => {}); };
+  if (o.signal) o.signal.addEventListener('abort', onAbort, { once: true });
   const bytes = data instanceof Uint8Array ? data : new Uint8Array(data);
   const doc = await pdfjs.getDocument({ data: new Uint8Array(bytes), isOffscreenCanvasSupported: false, verbosity: 0, ...(o.docOptions || {}) }).promise;
   try {
     await worker.setParameters({ tessedit_pageseg_mode: '3', user_defined_dpi: String(Math.round(o.dpi)), preserve_interword_spaces: '0' });
     for (const [i, sp] of todo.entries()) {
+      stopped();
       const num = parseInt(String(sp.id).replace(/^p/, ''), 10);
       if (!(num >= 1 && num <= doc.numPages)) continue;
       const page = await doc.getPage(num);
       result.pages.push(await ocrPage(page, sp, worker, o, report(i)));
+      stopped();
       page.cleanup();
       report(i)(1);
     }
     sheet.fonts = { ...(sheet.fonts || {}), [FONT]: FONT_DEF };
+  } catch (e) {
+    stopped(); // an aborted run reports AbortError, not the worker's error
+    throw e;
   } finally {
+    if (o.signal) o.signal.removeEventListener('abort', onAbort);
     await worker.terminate().catch(() => {});
     await doc.destroy();
   }
