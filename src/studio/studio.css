@@ -148,7 +148,7 @@ main{flex:1;min-height:0;position:relative}
 .r-meta{display:block;font-size:12px;color:var(--on-surface-variant);margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 
 /* ---------- busy ---------- */
-.busy{display:grid;place-items:center;padding:16px}
+.busy{display:grid;place-items:center;align-content:center;grid-auto-rows:min-content;gap:20px;padding:16px}
 .busy-card{width:min(400px,100%);text-align:center}
 .busy-card h2{font-weight:500;font-size:20px;margin:20px 0 16px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .busy-card p{color:var(--on-surface-variant);font-size:14px;margin:12px 0 0;min-height:20px;font-variant-numeric:tabular-nums}
